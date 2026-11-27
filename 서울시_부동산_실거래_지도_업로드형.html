@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울시 부동산 실거래 지도</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Malgun Gothic",sans-serif;background:#f3f6fa;color:#172235}
+header{background:#142b4a;color:#fff;padding:18px 22px}h1{font-size:21px;margin:0 0 5px}.sub{font-size:12px;color:#d7e4f4}
+.layout{display:grid;grid-template-columns:420px 1fr;gap:12px;padding:12px;max-width:1800px;margin:auto}
+.panel,.map-panel{background:#fff;border:1px solid #dfe6ee;border-radius:12px;overflow:hidden;min-width:0}
+.upload{padding:14px;border-bottom:1px solid #e6ebf1}.upload label{font-size:13px;font-weight:700;display:block;margin-bottom:8px}
+input,select{font:inherit;font-size:13px;padding:9px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;width:100%;min-width:0}
+input[type=file]{padding:8px;background:#f8fafc}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.stats{display:flex;gap:8px;margin:10px 0}.stat{background:#f1f5f9;border-radius:8px;padding:9px;flex:1}.stat b{display:block;font-size:18px}.stat small{color:#64748b}
+.filters{padding:12px;border-bottom:1px solid #e6ebf1}.filters>*{margin-bottom:7px}.filters>*:last-child{margin-bottom:0}
+.status{font-size:11px;line-height:1.5;color:#526277;background:#f8fafc;border-radius:7px;padding:8px;margin-top:9px}
+.list{max-height:calc(100vh - 365px);overflow:auto}.item{padding:11px 13px;border-bottom:1px solid #edf1f5;cursor:pointer}.item:hover,.item.active{background:#eff6ff}
+.item strong{font-size:13px}.price{float:right;font-weight:750;color:#15549a;font-size:13px}.meta{font-size:11px;color:#64748b;margin-top:4px}
+.pager{padding:9px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px}
+button{border:0;border-radius:7px;background:#1d4ed8;color:white;padding:8px 12px;cursor:pointer}button:disabled{opacity:.35}
+.map-head{padding:10px 13px;border-bottom:1px solid #e6ebf1;font-size:12px;color:#526277;display:flex;justify-content:space-between;gap:8px;align-items:center}
+#map{height:calc(100vh - 132px);min-height:580px}.legend{font-size:11px;color:#64748b}
+.leaflet-popup-content{line-height:1.65;min-width:190px}.pill{display:inline-block;background:#e0f2fe;color:#075985;padding:2px 6px;border-radius:5px;font-size:11px}
+@media(max-width:900px){.layout{grid-template-columns:1fr}.list{max-height:360px}#map{height:58vh;min-height:420px}}
+</style></head>
+<body>
+<header><h1>서울시 부동산 실거래 지도</h1><div class="sub">CSV 직접 업로드 · 서울시 25개 자치구 · 거래 검색 및 지도 위치 확인</div></header>
+<main class="layout">
+<section class="panel">
+ <div class="upload">
+  <label for="file">① 실거래 CSV 파일 추가</label>
+  <input id="file" type="file" accept=".csv,text/csv">
+  <div class="status" id="status">CSV 파일을 선택해 주세요. 성북구뿐 아니라 서울시 전체 자치구 데이터 파일을 사용할 수 있습니다.</div>
+  <div class="stats"><div class="stat"><b id="total">0</b><small>전체 데이터</small></div><div class="stat"><b id="count">0</b><small>검색 결과</small></div></div>
+ </div>
+ <div class="filters">
+  <input id="q" placeholder="건물명·동·지번 검색">
+  <div class="grid"><select id="gu"><option value="">서울시 전체 자치구</option></select><select id="dong"><option value="">전체 법정동</option></select></div>
+  <div class="grid"><select id="kind"><option value="">전체 건물용도</option></select><select id="sort"><option value="date">최신 계약일순</option><option value="high">거래금액 높은순</option><option value="low">거래금액 낮은순</option><option value="area">면적 큰순</option></select></div>
+  <div class="grid"><input id="min" type="number" placeholder="최소 금액(만원)"><input id="max" type="number" placeholder="최대 금액(만원)"></div>
+  <input id="year" type="number" placeholder="계약연도 (예: 2026)">
+ </div>
+ <div class="list" id="list"><div class="item">CSV를 업로드하면 거래 목록이 표시됩니다.</div></div>
+ <div class="pager"><button id="prev" disabled>이전</button><span id="pages">0 / 0</span><button id="next" disabled>다음</button></div>
+</section>
+<section class="map-panel">
+ <div class="map-head"><b>② 거래 위치 지도</b><span class="legend">파란색: 주소 검색 위치 · 주황색: 동 단위 근사 위치</span></div>
+ <div id="map"></div>
+</section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id), fmt=v=>v==null||v===''?'정보 없음':Number(v).toLocaleString('ko-KR');
+const map=L.map('map').setView([37.5665,126.9780],11);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
+let data=[],filtered=[],page=0,active=-1,marker=null,geoCache=new Map(),geoBusy=false;const PAGE=40;
+const norm=s=>String(s??'').replace(/^\uFEFF/,'').trim();
+function col(row,names){for(const n of names)if(row[n]!==undefined&&row[n]!==null&&row[n]!=='')return row[n];return ''}
+function num(v){if(v===null||v===undefined||v==='')return null;const n=Number(String(v).replace(/[,원㎡\s]/g,''));return Number.isFinite(n)?n:null}
+function dateStr(v){let s=String(v??'').replace(/[^0-9]/g,'');return s.length===8?s:s}
+function normalizeRow(r){
+ const gu=norm(col(r,['자치구명','시군구명','시군구'])),dong=norm(col(r,['법정동명','법정동','읍면동명']));
+ const main=num(col(r,['본번','지번본번'])),sub=num(col(r,['부번','지번부번']));
+ const lot=main===null?'':String(main)+(sub&&sub!==0?'-'+String(sub):'');
+ return {gu,dong,lot,building:norm(col(r,['건물명','단지명','건물']))||'(건물명 없음)',
+ date:dateStr(col(r,['계약일','계약년월일'])),price:num(col(r,['물건금액(만원)','거래금액','매매금액','보증금(만원)'])),
+ area:num(col(r,['건물면적(㎡)','전용면적(㎡)','전용면적','연면적'])),floor:col(r,['층','층정보']),
+ built:col(r,['건축년도','건물연식']),kind:norm(col(r,['건물용도','물건종류','주택유형'])),
+ deal:norm(col(r,['신고구분','거래유형'])),cancel:col(r,['취소일']),raw:r};
+}
+function updateSelect(id,values,label){const el=$(id),old=el.value;el.innerHTML=`<option value="">${label}</option>`;[...new Set(values.filter(Boolean))].sort().forEach(v=>el.add(new Option(v,v)));if([...el.options].some(o=>o.value===old))el.value=old;}
+$('file').addEventListener('change',async e=>{
+ const f=e.target.files[0];if(!f)return;
+ $('status').textContent='파일을 읽는 중입니다…';
+ try{
+  const buf=await f.arrayBuffer();let txt;
+  try{txt=new TextDecoder('euc-kr').decode(buf);if(!txt.includes('자치구')&&!txt.includes('법정동'))txt=new TextDecoder('utf-8').decode(buf)}catch(_){txt=new TextDecoder('utf-8').decode(buf)}
+  const parsed=Papa.parse(txt,{header:true,skipEmptyLines:true,dynamicTyping:false});
+  const rows=parsed.data.filter(r=>Object.keys(r).length>1);
+  if(!rows.length)throw new Error('CSV 데이터 행을 읽지 못했습니다.');
+  data=rows.map(normalizeRow).filter(x=>x.gu||x.dong||x.building!=='(건물명 없음)');
+  if(!data.length)throw new Error('인식할 수 있는 컬럼이 없습니다. 자치구명·법정동명·본번·부번·계약일·물건금액(만원) 컬럼을 확인해 주세요.');
+  updateSelect('gu',data.map(x=>x.gu),'서울시 전체 자치구');updateSelect('dong',data.map(x=>x.dong),'전체 법정동');updateSelect('kind',data.map(x=>x.kind),'전체 건물용도');
+  $('status').textContent=`${f.name} · ${data.length.toLocaleString()}건을 불러왔습니다. 지번 위치는 거래 선택 시 주소 검색합니다.`;
+  $('total').textContent=data.length.toLocaleString();apply();
+ }catch(err){$('status').textContent='파일 읽기 오류: '+err.message;data=[];apply();}
+});
+function apply(){
+ const q=$('q').value.trim().toLowerCase(),gu=$('gu').value,dong=$('dong').value,kind=$('kind').value;
+ const lo=$('min').value===''?-Infinity:Number($('min').value),hi=$('max').value===''?Infinity:Number($('max').value),yr=$('year').value;
+ filtered=data.filter(x=>(!q||[x.gu,x.dong,x.lot,x.building].join(' ').toLowerCase().includes(q))&&(!gu||x.gu===gu)&&(!dong||x.dong===dong)&&(!kind||x.kind===kind)&&(x.price===null||(x.price>=lo&&x.price<=hi))&&(!yr||x.date.startsWith(yr)));
+ const s=$('sort').value;filtered.sort((a,b)=>s==='high'?(b.price??-1)-(a.price??-1):s==='low'?(a.price??Infinity)-(b.price??Infinity):s==='area'?(b.area??0)-(a.area??0):b.date.localeCompare(a.date));
+ page=0;render();
+}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function render(){
+ $('count').textContent=filtered.length.toLocaleString();const start=page*PAGE,items=filtered.slice(start,start+PAGE);
+ $('list').innerHTML=items.map((x,j)=>`<div class="item ${active===start+j?'active':''}" data-i="${start+j}"><strong>${esc(x.building)}</strong><span class="price">${fmt(x.price)}만원</span><div class="meta">${esc(x.gu)} ${esc(x.dong)} ${esc(x.lot)} · ${esc(x.date)} · ${esc(x.kind)} · ${fmt(x.area)}㎡</div></div>`).join('')||'<div class="item">검색 결과가 없습니다.</div>';
+ document.querySelectorAll('.item[data-i]').forEach(el=>el.addEventListener('click',()=>select(Number(el.dataset.i))));
+ $('pages').textContent=`${filtered.length?page+1:0} / ${Math.max(1,Math.ceil(filtered.length/PAGE))}`;$('prev').disabled=page===0;$('next').disabled=(page+1)*PAGE>=filtered.length;
+}
+function addressFor(x){return `서울특별시 ${x.gu} ${x.dong} ${x.lot}`.trim();}
+async function arcgis(query){
+ const url='https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?'+new URLSearchParams({SingleLine:query,outFields:'Addr_type,Match_addr',maxLocations:'3',f:'json',langCode:'KOR'});
+ const res=await fetch(url);if(!res.ok)throw Error('주소 검색 서버 응답 오류');const j=await res.json();return (j.candidates||[]).filter(c=>c.score>=65&&c.location);
+}
+async function geocode(x){
+ const exact=addressFor(x),queries=[exact+', 대한민국',`${x.dong} ${x.lot}, ${x.gu}, 서울, 대한민국`,`${x.dong}, ${x.gu}, 서울, 대한민국`];
+ let last=[];
+ for(let i=0;i<queries.length;i++){
+  const key=queries[i];if(geoCache.has(key))return geoCache.get(key);
+  try{const hits=await arcgis(key);last=hits;if(hits.length){const h=hits[0],result={lat:h.location.y,lon:h.location.x,approx:i===2,match:h.address||h.attributes?.Match_addr||key};geoCache.set(key,result);return result;}}catch(e){console.warn(e)}
+ }
+ return null;
+}
+async function select(i){
+ const x=filtered[i];if(!x)return;active=i;render();
+ if(marker){map.removeLayer(marker);marker=null;}
+ $('status').textContent=`주소 검색 중: ${addressFor(x)}`;
+ const popup=`<b>${esc(x.building)}</b><br>${esc(addressFor(x))}<hr>거래금액: <b>${fmt(x.price)}만원</b><br>계약일: ${esc(x.date)}<br>면적: ${fmt(x.area)}㎡ · 층: ${esc(x.floor||'정보 없음')}<br>건물용도: ${esc(x.kind)}<br>건축년도: ${esc(x.built||'정보 없음')}`;
+ try{
+  const hit=await geocode(x);
+  if(!hit){$('status').textContent=`위치를 찾지 못했습니다: ${addressFor(x)} · 지번 표기 또는 주소 검색 서비스 결과를 확인해 주세요.`;alert('주소 검색 결과가 없습니다. 이 거래는 지도에 표시할 수 없습니다. 다른 거래를 선택하거나 CSV의 주소 항목을 확인해 주세요.');return;}
+  marker=L.marker([hit.lat,hit.lon]).addTo(map).bindPopup(popup+(hit.approx?'<br><span style="color:#b45309">동 단위 근사 위치입니다. 정확한 필지 위치가 아닙니다.</span>':''));
+  marker.openPopup();map.setView([hit.lat,hit.lon],hit.approx?14:17);
+  $('status').textContent=hit.approx?`동 단위 근사 위치 표시: ${hit.match}`:`위치 표시 완료: ${hit.match}`;
+ }catch(e){$('status').textContent='지도 위치 검색 중 오류가 발생했습니다. 인터넷 연결 또는 외부 주소 검색 서비스 접근을 확인해 주세요.';alert('지도 위치 검색 서비스에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');}
+}
+['q','gu','dong','kind','sort','min','max','year'].forEach(id=>$(id).addEventListener(id==='q'?'input':'change',apply));
+$('prev').onclick=()=>{if(page>0){page--;render();}};$('next').onclick=()=>{if((page+1)*PAGE<filtered.length){page++;render();}};
+</script></body></html>
